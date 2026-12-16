@@ -1,0 +1,14 @@
+# Rust build artifacts
+**/target/
+**/*.rs.bk
+**/*.pdb
+
+# Compiled executables
+*.exe
+
+# Logs & runtime outputs
+err.txt
+out.txt
+
+# User-specific local configuration
+mp3-downloader/config.json
