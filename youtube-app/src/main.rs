@@ -322,6 +322,64 @@ const YT_URL_SYNC_JS: &str = r#"
         }
     }
 
+    function extractVideoId(url) {
+        const lower = url.toLowerCase();
+        const shortsIdx = lower.indexOf('youtube.com/shorts/');
+        if (shortsIdx !== -1) {
+            return url.slice(shortsIdx + 'youtube.com/shorts/'.length).split(/[?&#/]/)[0] || null;
+        }
+        try {
+            const u = new URL(url);
+            if (u.pathname === '/watch') return u.searchParams.get('v');
+        } catch (_) {}
+        return null;
+    }
+
+    function syncMediaSession(url, title, channel, paused) {
+        if (!('mediaSession' in navigator)) return;
+        try {
+            const vid = extractVideoId(url);
+            if (vid) {
+                navigator.mediaSession.playbackState = paused ? 'paused' : 'playing';
+                if (typeof MediaMetadata === 'function') {
+                    navigator.mediaSession.metadata = new MediaMetadata({
+                        title: title || 'YouTube',
+                        artist: channel || 'YouTube',
+                        album: 'Rustube',
+                        artwork: [
+                            { src: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`, sizes: '480x360', type: 'image/jpeg' }
+                        ]
+                    });
+                }
+            } else {
+                navigator.mediaSession.playbackState = 'none';
+            }
+
+            navigator.mediaSession.setActionHandler('play', () => {
+                const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                if (v) v.play();
+                else document.querySelector('.ytp-play-button')?.click();
+            });
+            navigator.mediaSession.setActionHandler('pause', () => {
+                const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                if (v) v.pause();
+                else document.querySelector('.ytp-play-button')?.click();
+            });
+            navigator.mediaSession.setActionHandler('previoustrack', () => {
+                const up = document.querySelector('#navigation-button-up button');
+                if (up) { up.click(); return; }
+                const prev = document.querySelector('.ytp-prev-button');
+                if (prev && prev.getAttribute('aria-disabled') !== 'true') { prev.click(); return; }
+                history.back();
+            });
+            navigator.mediaSession.setActionHandler('nexttrack', () => {
+                const down = document.querySelector('#navigation-button-down button');
+                if (down) { down.click(); return; }
+                document.querySelector('.ytp-next-button')?.click();
+            });
+        } catch (_) {}
+    }
+
     function report(forceRpc) {
         const cur = window.location.href;
         if (cur !== lastUrl) {
@@ -350,6 +408,7 @@ const YT_URL_SYNC_JS: &str = r#"
             lastRpcKey = key;
             lastTime = currentTime;
             lastWall = now;
+            syncMediaSession(cur, title, channel, paused);
             postMsg('rpc|' + JSON.stringify({
                 url: cur,
                 title,
