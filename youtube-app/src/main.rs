@@ -9,6 +9,9 @@ use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
+mod discord_rpc;
+
+use discord_rpc::{DiscordRpcHandle, PlaybackState};
 use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
@@ -276,25 +279,95 @@ const YT_URL_SYNC_JS: &str = r#"
     if (window.__ytUrlSyncInstalled) return;
     window.__ytUrlSyncInstalled = true;
     let lastUrl = '';
-    function report() {
+    let lastRpcKey = '';
+    let lastTime = 0;
+    let lastWall = Date.now();
+    let hookedVideo = null;
+
+    function postMsg(msg) {
+        if (window.ipc && typeof window.ipc.postMessage === 'function') {
+            window.ipc.postMessage(msg);
+        }
+    }
+
+    function getVideoTitle(isShort) {
+        if (isShort) {
+            const shortTitle = document.querySelector('ytd-reel-video-renderer[is-active] h2.ytd-reel-player-header-renderer');
+            if (shortTitle && shortTitle.textContent.trim()) return shortTitle.textContent.trim();
+        }
+        const h1 = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, ytd-watch-metadata h1');
+        if (h1 && h1.textContent.trim()) return h1.textContent.trim();
+        return document.title.replace(/\s*-\s*YouTube$/, '').trim();
+    }
+
+    function getChannelName(isShort) {
+        if (isShort) {
+            const shortCh = document.querySelector('ytd-reel-video-renderer[is-active] ytd-channel-name a');
+            if (shortCh && shortCh.textContent.trim()) return shortCh.textContent.trim();
+        }
+        const ch = document.querySelector('ytd-watch-metadata ytd-channel-name a, #owner #channel-name a');
+        if (ch && ch.textContent.trim()) return ch.textContent.trim();
+        return '';
+    }
+
+    function attachVideoListeners(video) {
+        if (!video || video === hookedVideo) return;
+        hookedVideo = video;
+        for (const evt of ['play', 'pause', 'seeked', 'loadedmetadata']) {
+            video.addEventListener(evt, () => report(true));
+        }
+    }
+
+    function report(forceRpc) {
         const cur = window.location.href;
         if (cur !== lastUrl) {
             lastUrl = cur;
-            if (window.ipc && typeof window.ipc.postMessage === 'function') {
-                window.ipc.postMessage('url|' + cur);
-            }
+            postMsg('url|' + cur);
+            forceRpc = true;
+        }
+
+        const isShort = cur.toLowerCase().includes('youtube.com/shorts/');
+        const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+        attachVideoListeners(video);
+
+        const paused = video ? !!video.paused : true;
+        const currentTime = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        const duration = video && Number.isFinite(video.duration) ? video.duration : 0;
+        const title = getVideoTitle(isShort);
+        const channel = getChannelName(isShort);
+
+        const now = Date.now();
+        const elapsed = (now - lastWall) / 1000;
+        const expectedTime = paused ? lastTime : (lastTime + elapsed);
+        const seeked = video ? Math.abs(currentTime - expectedTime) > 2.5 : false;
+
+        const key = `${cur}|${title}|${channel}|${paused}|${Math.round(duration)}`;
+        if (forceRpc || key !== lastRpcKey || seeked) {
+            lastRpcKey = key;
+            lastTime = currentTime;
+            lastWall = now;
+            postMsg('rpc|' + JSON.stringify({
+                url: cur,
+                title,
+                channel,
+                paused,
+                current_time: currentTime,
+                duration
+            }));
         }
     }
-    window.addEventListener('DOMContentLoaded', report);
-    window.addEventListener('yt-navigate-finish', report);
-    window.addEventListener('popstate', report);
-    setInterval(report, 400);
+
+    window.addEventListener('DOMContentLoaded', () => report(true));
+    window.addEventListener('yt-navigate-finish', () => report(true));
+    window.addEventListener('popstate', () => report(true));
+    setInterval(() => report(false), 400);
 })();
 "#;
 
 enum UserEvent {
     TitleChanged(String),
     UrlChanged(String),
+    PlaybackChanged(PlaybackState),
     TopbarCommand(String),
     McpFeedback(bool, String),
 }
@@ -510,6 +583,7 @@ fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let title_proxy = event_loop.create_proxy();
     let url_proxy = event_loop.create_proxy();
+    let rpc_proxy = event_loop.create_proxy();
     let bar_proxy = event_loop.create_proxy();
     let mcp_proxy = event_loop.create_proxy();
 
@@ -544,6 +618,10 @@ fn main() -> wry::Result<()> {
             let body = req.body();
             if let Some(url) = body.strip_prefix("url|") {
                 let _ = url_proxy.send_event(UserEvent::UrlChanged(url.to_string()));
+            } else if let Some(json) = body.strip_prefix("rpc|") {
+                if let Ok(state) = serde_json::from_str::<PlaybackState>(json) {
+                    let _ = rpc_proxy.send_event(UserEvent::PlaybackChanged(state));
+                }
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -560,6 +638,15 @@ fn main() -> wry::Result<()> {
         .build_as_child(&window)?;
 
     let current_url = Rc::new(RefCell::new(String::from("https://www.youtube.com/")));
+    let mut discord_rpc = DiscordRpcHandle::start();
+    discord_rpc.update(PlaybackState {
+        url: "https://www.youtube.com/".to_string(),
+        title: "YouTube".to_string(),
+        channel: String::new(),
+        paused: true,
+        current_time: 0.0,
+        duration: 0.0,
+    });
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -578,6 +665,9 @@ fn main() -> wry::Result<()> {
                 let js = format!("window.__setVideoReady && window.__setVideoReady({ready});");
                 let _ = bar_webview.evaluate_script(&js);
             }
+            Event::UserEvent(UserEvent::PlaybackChanged(state)) => {
+                discord_rpc.update(state);
+            }
             Event::UserEvent(UserEvent::TopbarCommand(cmd)) => match cmd.as_str() {
                 "win:drag" => {
                     let _ = window.drag_window();
@@ -589,6 +679,7 @@ fn main() -> wry::Result<()> {
                     window.set_maximized(!window.is_maximized());
                 }
                 "win:close" => {
+                    discord_rpc.shutdown();
                     *control_flow = ControlFlow::Exit;
                 }
                 "nav:back" => {
@@ -636,7 +727,10 @@ fn main() -> wry::Result<()> {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => *control_flow = ControlFlow::Exit,
+            } => {
+                discord_rpc.shutdown();
+                *control_flow = ControlFlow::Exit;
+            }
             _ => {}
         }
     });
