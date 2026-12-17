@@ -10,8 +10,12 @@ use std::thread;
 use std::time::Duration;
 
 mod discord_rpc;
+#[cfg(windows)]
+mod taskbar;
 
 use discord_rpc::{DiscordRpcHandle, PlaybackState};
+#[cfg(windows)]
+use tao::platform::windows::WindowExtWindows;
 use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
@@ -368,6 +372,8 @@ enum UserEvent {
     TitleChanged(String),
     UrlChanged(String),
     PlaybackChanged(PlaybackState),
+    #[cfg(windows)]
+    TaskbarCommand(u32),
     TopbarCommand(String),
     McpFeedback(bool, String),
 }
@@ -597,6 +603,13 @@ fn main() -> wry::Result<()> {
     }
 
     let window = window_builder.build(&event_loop).unwrap();
+    #[cfg(windows)]
+    let taskbar_controls = {
+        let tb_proxy = event_loop.create_proxy();
+        taskbar::TaskbarControls::new(window.hwnd(), move |id| {
+            let _ = tb_proxy.send_event(UserEvent::TaskbarCommand(id));
+        })
+    };
     let (bar_rect, yt_rect) = compute_bounds(&window);
 
     let mut web_context = WebContext::new(Some(app_data_dir()));
@@ -661,12 +674,53 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::UrlChanged(url)) => {
                 let ready = is_video_url(&url);
+                #[cfg(windows)]
+                if !ready {
+                    taskbar_controls.update(false, true);
+                }
                 *current_url.borrow_mut() = url;
                 let js = format!("window.__setVideoReady && window.__setVideoReady({ready});");
                 let _ = bar_webview.evaluate_script(&js);
             }
             Event::UserEvent(UserEvent::PlaybackChanged(state)) => {
+                #[cfg(windows)]
+                taskbar_controls.update(is_video_url(&state.url), state.paused);
                 discord_rpc.update(state);
+            }
+            #[cfg(windows)]
+            Event::UserEvent(UserEvent::TaskbarCommand(id)) => match id {
+                taskbar::BTN_PREV => {
+                    let _ = yt_webview.evaluate_script(
+                        r#"(function(){
+                            const up = document.querySelector('#navigation-button-up button');
+                            if (up) { up.click(); return; }
+                            const prev = document.querySelector('.ytp-prev-button');
+                            if (prev && prev.getAttribute('aria-disabled') !== 'true') { prev.click(); return; }
+                            history.back();
+                        })();"#,
+                    );
+                }
+                taskbar::BTN_PLAY_PAUSE => {
+                    let _ = yt_webview.evaluate_script(
+                        r#"(function(){
+                            const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                            if (v) { if (v.paused) v.play(); else v.pause(); return; }
+                            const btn = document.querySelector('.ytp-play-button');
+                            if (btn) btn.click();
+                        })();"#,
+                    );
+                }
+                taskbar::BTN_NEXT => {
+                    let _ = yt_webview.evaluate_script(
+                        r#"(function(){
+                            const down = document.querySelector('#navigation-button-down button');
+                            if (down) { down.click(); return; }
+                            const next = document.querySelector('.ytp-next-button');
+                            if (next) next.click();
+                        })();"#,
+                    );
+                }
+                _ => {}
             }
             Event::UserEvent(UserEvent::TopbarCommand(cmd)) => match cmd.as_str() {
                 "win:drag" => {

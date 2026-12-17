@@ -14,6 +14,12 @@ use serde::Deserialize;
 /// `%LOCALAPPDATA%\youtube-app\discord_client_id.txt`.
 const DEFAULT_DISCORD_CLIENT_ID: &str = "1583125846170931285";
 const GITHUB_REPO_URL: &str = "https://github.com/bucdtm/Rustube";
+const YOUTUBE_ICON_URL: &str =
+    "https://raw.githubusercontent.com/bucdtm/Rustube/main/youtube-app/assets/youtube.png";
+const PLAY_ICON_URL: &str =
+    "https://raw.githubusercontent.com/bucdtm/Rustube/main/youtube-app/assets/play.png";
+const PAUSE_ICON_URL: &str =
+    "https://raw.githubusercontent.com/bucdtm/Rustube/main/youtube-app/assets/pause.png";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PlaybackState {
@@ -268,9 +274,17 @@ fn send_state(
         };
         let thumb_url = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
 
+        let (small_img, small_txt) = if state.paused {
+            (PAUSE_ICON_URL, "Paused")
+        } else {
+            (PLAY_ICON_URL, "Playing")
+        };
+
         let assets = Assets::new()
             .large_image(&thumb_url)
-            .large_text(&title);
+            .large_text(&title)
+            .small_image(small_img)
+            .small_text(small_txt);
 
         let buttons = vec![
             Button::new("Watch on YouTube", &watch_url),
@@ -315,11 +329,16 @@ fn send_state(
             ("Browsing YouTube", "Home")
         };
 
+        let assets = Assets::new()
+            .large_image(YOUTUBE_ICON_URL)
+            .large_text("Rustube • YouTube");
+
         let activity = Activity::new()
             .activity_type(ActivityType::Watching)
             .status_display_type(StatusDisplayType::Name)
             .details(details)
             .state(sub)
+            .assets(assets)
             .timestamps(Timestamps::new().start(browse_start_ms))
             .buttons(vec![Button::new("Get Rustube on GitHub", GITHUB_REPO_URL)]);
 
