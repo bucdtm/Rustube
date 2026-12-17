@@ -31,6 +31,7 @@ SetCompressor /SOLID lzma
 Section "Install"
   SetOutPath "$INSTDIR"
   File "target\release\${APP_EXE}"
+  File "target\release\WebView2Loader.dll"
   File "youtube.ico"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -52,6 +53,7 @@ SectionEnd
 
 Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\youtube.ico"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
