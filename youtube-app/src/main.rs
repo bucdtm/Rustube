@@ -10,12 +10,14 @@ use std::thread;
 use std::time::Duration;
 
 mod discord_rpc;
+mod notchi_bridge;
 #[cfg(windows)]
 mod taskbar;
 
 use discord_rpc::{DiscordRpcHandle, PlaybackState};
+use notchi_bridge::{NotchiBridgeHandle, NotchiCommand};
 #[cfg(windows)]
-use tao::platform::windows::WindowExtWindows;
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
@@ -26,7 +28,7 @@ use wry::{NewWindowResponse, Rect, WebContext, WebViewBuilder};
 
 const MCP_ADDR: &str = "127.0.0.1:47821";
 const MP3_DOWNLOADER_EXE: &str = r"C:\Users\Admin\Tools\mp3-downloader\mp3-downloader.exe";
-const TOPBAR_HEIGHT_LOGICAL: f64 = 38.0;
+const TOPBAR_HEIGHT_LOGICAL: f64 = 30.0;
 
 const TOPBAR_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
@@ -38,8 +40,8 @@ const TOPBAR_HTML: &str = r##"<!DOCTYPE html>
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #0F0F14;
-    color: #ECEEF4;
+    background: #0F0F0F;
+    color: #E4E4E7;
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   }
   .bar {
@@ -47,169 +49,231 @@ const TOPBAR_HTML: &str = r##"<!DOCTYPE html>
     height: 100%;
     display: flex;
     align-items: center;
-    padding: 0 6px 0 12px;
-    border-bottom: 1px solid #262634;
-    gap: 8px;
+    padding: 0 0 0 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    gap: 6px;
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 7px;
-    font-size: 12.5px;
+    gap: 6px;
+    font-size: 11.5px;
     font-weight: 600;
-    color: #ECEEF4;
+    letter-spacing: -0.01em;
+    color: #D4D4D8;
     flex-shrink: 0;
+    padding-right: 4px;
   }
-  .sep {
-    width: 1px;
-    height: 16px;
-    background: #262634;
+  .brand svg {
+    display: block;
     flex-shrink: 0;
   }
   .nav {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 1px;
     flex-shrink: 0;
   }
   .icon-btn {
     border: none;
+    outline: none;
     background: transparent;
-    color: #8E92A4;
-    width: 26px;
-    height: 26px;
-    border-radius: 6px;
-    font-size: 13px;
+    color: #8E8E98;
+    width: 24px;
+    height: 22px;
+    border-radius: 5px;
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: background 0.12s, color 0.12s;
+    transition: background 0.12s ease, color 0.12s ease, transform 0.08s ease;
   }
   .icon-btn:hover {
-    background: #22222E;
-    color: #ECEEF4;
+    background: rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
   }
-  .mcp-pill {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    background: #17171F;
-    border: 1px solid #262634;
-    border-radius: 999px;
-    padding: 2px 3px;
-    flex-shrink: 0;
+  .icon-btn:active {
+    transform: scale(0.92);
   }
-  .mcp-btn {
-    border: none;
-    outline: none;
-    border-radius: 999px;
-    padding: 4px 10px;
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.15s, opacity 0.15s, transform 0.1s;
-  }
-  .mcp-btn:active:not(:disabled) {
-    transform: scale(0.95);
-  }
-  .mcp-btn:disabled {
-    opacity: 0.35;
-    cursor: default;
-  }
-  .btn-mp3 {
-    background: #7C9BFF;
-    color: #0B0B10;
-  }
-  .btn-mp3:hover:not(:disabled) {
-    background: #95B0FF;
-  }
-  .btn-mp4 {
-    background: #22222E;
-    color: #ECEEF4;
-  }
-  .btn-mp4:hover:not(:disabled) {
-    background: #2E2E3E;
-  }
-  .status {
-    font-size: 11.5px;
-    color: #8E92A4;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding-left: 2px;
-  }
-  .status.ok { color: #4ADE80; }
-  .status.err { color: #F87171; }
-  .status.busy { color: #7C9BFF; }
   .drag-zone {
     flex: 1;
     height: 100%;
-    min-width: 40px;
+    min-width: 24px;
   }
-  .win-controls {
+  .status {
+    font-size: 11px;
+    color: #8E8E98;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 0;
+    opacity: 0;
+    padding: 0;
+    transition: opacity 0.18s ease, max-width 0.22s ease, padding 0.18s ease;
+    flex-shrink: 1;
+  }
+  .status.visible {
+    max-width: 220px;
+    opacity: 1;
+    padding: 0 4px;
+  }
+  .status.ok { color: #4ADE80; }
+  .status.err { color: #F87171; }
+  .status.busy { color: #FF7862; }
+  .actions {
     display: flex;
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
+    padding-right: 4px;
+  }
+  .act-btn {
+    border: none;
+    outline: none;
+    background: transparent;
+    color: #B4B4BC;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.12s ease, color 0.12s ease, opacity 0.15s ease, transform 0.08s ease;
+  }
+  .act-btn:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+  .act-btn:disabled {
+    opacity: 0.26;
+    cursor: default;
+  }
+  .act-btn.mp3:hover:not(:disabled) {
+    background: rgba(255, 78, 56, 0.16);
+    color: #FF7862;
+  }
+  .act-btn.mp4:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.09);
+    color: #FFFFFF;
+  }
+  .win-controls {
+    display: flex;
+    align-items: stretch;
+    height: 100%;
+    flex-shrink: 0;
   }
   .win-btn {
     border: none;
+    outline: none;
     background: transparent;
-    color: #8E92A4;
-    width: 34px;
-    height: 28px;
-    border-radius: 6px;
-    font-size: 12px;
+    color: #A1A1AA;
+    width: 38px;
+    height: 100%;
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: background 0.12s, color 0.12s;
+    transition: background 0.12s ease, color 0.12s ease;
   }
   .win-btn:hover {
-    background: #22222E;
-    color: #ECEEF4;
+    background: rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
   }
   .win-btn.close:hover {
-    background: #E04F5F;
+    background: #C42B1C;
     color: #FFFFFF;
   }
 </style>
 </head>
 <body>
-  <div class="bar">
+  <div class="bar" id="bar">
     <div class="brand">
-      <svg width="18" height="13" viewBox="0 0 24 17" fill="none">
-        <rect width="24" height="17" rx="4.5" fill="#FF0000"/>
-        <path d="M10 4.5L16.5 8.5L10 12.5V4.5Z" fill="#FFFFFF"/>
+      <svg width="16" height="14" viewBox="0 0 24 21" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="rtGrad" x1="0" y1="0" x2="24" y2="21" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FF3B28"/>
+            <stop offset="52%" stop-color="#E61D24"/>
+            <stop offset="100%" stop-color="#B81F18"/>
+          </linearGradient>
+        </defs>
+        <rect x="0.5" y="0.5" width="23" height="20" rx="5.5" fill="url(#rtGrad)"/>
+        <path d="M9.7 6.3C9.7 5.75 10.3 5.42 10.76 5.71L16.35 9.41C16.76 9.68 16.76 10.28 16.35 10.55L10.76 14.25C10.3 14.54 9.7 14.21 9.7 13.66V6.3Z" fill="#FFFFFF"/>
       </svg>
-      <span>YouTube</span>
+      <span>Rustube</span>
     </div>
-
-    <div class="sep"></div>
 
     <div class="nav">
-      <button class="icon-btn" id="btnBack" title="Back">&#9664;</button>
-      <button class="icon-btn" id="btnFwd" title="Forward">&#9654;</button>
-      <button class="icon-btn" id="btnReload" title="Reload">&#8635;</button>
+      <button class="icon-btn" id="btnBack" title="Back" aria-label="Back">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 18 9 12 15 6"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="btnFwd" title="Forward" aria-label="Forward">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="9 18 15 12 9 6"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="btnReload" title="Reload" aria-label="Reload">
+        <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+          <polyline points="21 3 21 9 15 9"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="btnHome" title="Home" aria-label="Home">
+        <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 10.5L12 3l9 7.5"/>
+          <path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/>
+        </svg>
+      </button>
     </div>
-
-    <div class="sep"></div>
-
-    <div class="mcp-pill">
-      <button class="mcp-btn btn-mp3" id="btnMp3" disabled title="Open a video or Short to send to MP3 Downloader">&#8681; MP3</button>
-      <button class="mcp-btn btn-mp4" id="btnMp4" disabled title="Open a video or Short to send to MP3 Downloader">MP4</button>
-    </div>
-
-    <div class="status" id="statusText">Browse to a video to download</div>
 
     <div class="drag-zone" id="dragZone"></div>
 
+    <div class="status" id="statusText"></div>
+
+    <div class="actions">
+      <button class="act-btn mp3" id="btnMp3" disabled title="Open a video or Short to download MP3">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 18V5l12-2v13"/>
+          <circle cx="6" cy="18" r="3"/>
+          <circle cx="18" cy="16" r="3"/>
+        </svg>
+        <span>MP3</span>
+      </button>
+      <button class="act-btn mp4" id="btnMp4" disabled title="Open a video or Short to download MP4">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3v12"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <path d="M5 20h14"/>
+        </svg>
+        <span>MP4</span>
+      </button>
+    </div>
+
     <div class="win-controls">
-      <button class="win-btn" id="btnMin" title="Minimize">&#8212;</button>
-      <button class="win-btn" id="btnMax" title="Maximize">&#9633;</button>
-      <button class="win-btn close" id="btnClose" title="Close">&#10005;</button>
+      <button class="win-btn" id="btnMin" title="Minimize" aria-label="Minimize">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.15">
+          <line x1="0.5" y1="5" x2="9.5" y2="5"/>
+        </svg>
+      </button>
+      <button class="win-btn" id="btnMax" title="Maximize" aria-label="Maximize">
+        <svg id="iconMax" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1">
+          <rect x="1" y="1" width="8" height="8" rx="0.8"/>
+        </svg>
+        <svg id="iconRestore" style="display:none" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1">
+          <path d="M2.8 2.8V1.2H8.8V7.2H7.2"/>
+          <rect x="1.2" y="2.8" width="6" height="6" rx="0.6"/>
+        </svg>
+      </button>
+      <button class="win-btn close" id="btnClose" title="Close" aria-label="Close">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round">
+          <line x1="1.2" y1="1.2" x2="8.8" y2="8.8"/>
+          <line x1="8.8" y1="1.2" x2="1.2" y2="8.8"/>
+        </svg>
+      </button>
     </div>
   </div>
 
@@ -220,55 +284,71 @@ const TOPBAR_HTML: &str = r##"<!DOCTYPE html>
     }
   }
 
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+
   let statusTimer = null;
+
+  function showStatus(text, kind, autoHideMs) {
+    const st = document.getElementById('statusText');
+    if (statusTimer) {
+      clearTimeout(statusTimer);
+      statusTimer = null;
+    }
+    st.textContent = text;
+    st.className = 'status visible' + (kind ? (' ' + kind) : '');
+    if (autoHideMs > 0) {
+      statusTimer = setTimeout(() => {
+        statusTimer = null;
+        st.className = 'status';
+      }, autoHideMs);
+    }
+  }
 
   window.__setVideoReady = function (ready) {
     const mp3 = document.getElementById('btnMp3');
     const mp4 = document.getElementById('btnMp4');
     mp3.disabled = !ready;
     mp4.disabled = !ready;
-    if (!statusTimer) {
-      const st = document.getElementById('statusText');
-      st.className = 'status';
-      st.textContent = ready ? 'Ready to send via MCP' : 'Browse to a video to download';
-    }
+    mp3.title = ready ? 'Download MP3 via MCP' : 'Open a video or Short to download MP3';
+    mp4.title = ready ? 'Download MP4 via MCP' : 'Open a video or Short to download MP4';
   };
 
   window.__setMcpFeedback = function (ok, msg) {
-    const st = document.getElementById('statusText');
-    st.textContent = ok ? ('\u2713 ' + msg) : ('\u2717 ' + msg);
-    st.className = 'status ' + (ok ? 'ok' : 'err');
-    if (statusTimer) clearTimeout(statusTimer);
-    statusTimer = setTimeout(() => {
-      statusTimer = null;
-      const ready = !document.getElementById('btnMp3').disabled;
-      st.className = 'status';
-      st.textContent = ready ? 'Ready to send via MCP' : 'Browse to a video to download';
-    }, 3200);
+    showStatus((ok ? '\u2713 ' : '\u2717 ') + msg, ok ? 'ok' : 'err', 2600);
+  };
+
+  window.__setMaximized = function (isMax) {
+    document.getElementById('iconMax').style.display = isMax ? 'none' : 'block';
+    document.getElementById('iconRestore').style.display = isMax ? 'block' : 'none';
+    const btn = document.getElementById('btnMax');
+    btn.title = isMax ? 'Restore' : 'Maximize';
   };
 
   document.getElementById('btnBack').addEventListener('click', () => post('nav:back'));
   document.getElementById('btnFwd').addEventListener('click', () => post('nav:forward'));
   document.getElementById('btnReload').addEventListener('click', () => post('nav:reload'));
+  document.getElementById('btnHome').addEventListener('click', () => post('nav:home'));
 
   document.getElementById('btnMp3').addEventListener('click', () => {
-    const st = document.getElementById('statusText');
-    st.textContent = 'Sending MP3 via MCP...';
-    st.className = 'status busy';
+    showStatus('Sending MP3\u2026', 'busy', 0);
     post('mcp:mp3');
   });
   document.getElementById('btnMp4').addEventListener('click', () => {
-    const st = document.getElementById('statusText');
-    st.textContent = 'Sending MP4 via MCP...';
-    st.className = 'status busy';
+    showStatus('Sending MP4\u2026', 'busy', 0);
     post('mcp:mp4');
   });
 
-  const dragZone = document.getElementById('dragZone');
-  dragZone.addEventListener('mousedown', (e) => {
-    if (e.button === 0) post('win:drag');
+  const bar = document.getElementById('bar');
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && !e.target.closest('button')) {
+      post('win:drag');
+    }
   });
-  dragZone.addEventListener('dblclick', () => post('win:maximize'));
+  bar.addEventListener('dblclick', (e) => {
+    if (!e.target.closest('button')) {
+      post('win:maximize');
+    }
+  });
 
   document.getElementById('btnMin').addEventListener('click', () => post('win:minimize'));
   document.getElementById('btnMax').addEventListener('click', () => post('win:maximize'));
@@ -287,6 +367,7 @@ const YT_URL_SYNC_JS: &str = r#"
     let lastTime = 0;
     let lastWall = Date.now();
     let hookedVideo = null;
+    let isBuffering = false;
 
     function postMsg(msg) {
         if (window.ipc && typeof window.ipc.postMessage === 'function') {
@@ -314,11 +395,24 @@ const YT_URL_SYNC_JS: &str = r#"
         return '';
     }
 
+    function activeVideo() {
+        return document.querySelector('video.html5-main-video') || document.querySelector('video');
+    }
+
     function attachVideoListeners(video) {
         if (!video || video === hookedVideo) return;
         hookedVideo = video;
-        for (const evt of ['play', 'pause', 'seeked', 'loadedmetadata']) {
-            video.addEventListener(evt, () => report(true));
+        isBuffering = false;
+        video.addEventListener('waiting', () => { isBuffering = true; report(true); });
+        video.addEventListener('playing', () => { isBuffering = false; report(true); });
+        video.addEventListener('canplay', () => {
+            if (isBuffering) { isBuffering = false; report(true); }
+        });
+        for (const evt of ['play', 'pause', 'seeked', 'loadedmetadata', 'ratechange']) {
+            video.addEventListener(evt, () => {
+                if (evt === 'pause' || evt === 'seeked') isBuffering = false;
+                report(true);
+            });
         }
     }
 
@@ -335,7 +429,7 @@ const YT_URL_SYNC_JS: &str = r#"
         return null;
     }
 
-    function syncMediaSession(url, title, channel, paused) {
+    function syncMediaSession(url, title, channel, paused, currentTime, duration, playbackRate) {
         if (!('mediaSession' in navigator)) return;
         try {
             const vid = extractVideoId(url);
@@ -347,21 +441,29 @@ const YT_URL_SYNC_JS: &str = r#"
                         artist: channel || 'YouTube',
                         album: 'Rustube',
                         artwork: [
-                            { src: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`, sizes: '480x360', type: 'image/jpeg' }
+                            { src: `https://i.ytimg.com/vi/${vid}/mqdefault.jpg`, sizes: '320x180', type: 'image/jpeg' },
+                            { src: `https://i.ytimg.com/vi/${vid}/maxresdefault.jpg`, sizes: '1280x720', type: 'image/jpeg' }
                         ]
                     });
+                }
+                if (typeof navigator.mediaSession.setPositionState === 'function' && Number.isFinite(duration) && duration > 0) {
+                    const pos = Math.max(0, Math.min(duration, Number.isFinite(currentTime) ? currentTime : 0));
+                    const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1.0;
+                    try {
+                        navigator.mediaSession.setPositionState({ duration, playbackRate: rate, position: pos });
+                    } catch (_) {}
                 }
             } else {
                 navigator.mediaSession.playbackState = 'none';
             }
 
             navigator.mediaSession.setActionHandler('play', () => {
-                const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                const v = activeVideo();
                 if (v) v.play();
                 else document.querySelector('.ytp-play-button')?.click();
             });
             navigator.mediaSession.setActionHandler('pause', () => {
-                const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                const v = activeVideo();
                 if (v) v.pause();
                 else document.querySelector('.ytp-play-button')?.click();
             });
@@ -377,7 +479,42 @@ const YT_URL_SYNC_JS: &str = r#"
                 if (down) { down.click(); return; }
                 document.querySelector('.ytp-next-button')?.click();
             });
+            navigator.mediaSession.setActionHandler('seekto', (details) => {
+                const v = activeVideo();
+                if (!v || !details || !Number.isFinite(details.seekTime)) return;
+                const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : details.seekTime;
+                v.currentTime = Math.max(0, Math.min(dur, details.seekTime));
+                report(true);
+            });
+            navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+                const v = activeVideo();
+                if (!v) return;
+                const step = (details && Number.isFinite(details.seekOffset)) ? details.seekOffset : 10;
+                v.currentTime = Math.max(0, (Number.isFinite(v.currentTime) ? v.currentTime : 0) - step);
+                report(true);
+            });
+            navigator.mediaSession.setActionHandler('seekforward', (details) => {
+                const v = activeVideo();
+                if (!v) return;
+                const step = (details && Number.isFinite(details.seekOffset)) ? details.seekOffset : 10;
+                const cur = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+                const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (cur + step);
+                v.currentTime = Math.min(dur, cur + step);
+                report(true);
+            });
         } catch (_) {}
+    }
+
+    function canPrevControl(isShort) {
+        if (isShort) return !!document.querySelector('#navigation-button-up button');
+        const prev = document.querySelector('.ytp-prev-button');
+        if (prev && prev.getAttribute('aria-disabled') !== 'true') return true;
+        return window.history.length > 1;
+    }
+
+    function canNextControl(isShort) {
+        if (isShort) return !!document.querySelector('#navigation-button-down button');
+        return !!document.querySelector('.ytp-next-button');
     }
 
     function report(forceRpc) {
@@ -389,37 +526,49 @@ const YT_URL_SYNC_JS: &str = r#"
         }
 
         const isShort = cur.toLowerCase().includes('youtube.com/shorts/');
-        const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+        const video = activeVideo();
         attachVideoListeners(video);
 
         const paused = video ? !!video.paused : true;
         const currentTime = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
         const duration = video && Number.isFinite(video.duration) ? video.duration : 0;
+        const rawRate = video && Number.isFinite(video.playbackRate) ? video.playbackRate : 1.0;
+        const playbackRate = (!paused && isBuffering) ? 0.0 : rawRate;
         const title = getVideoTitle(isShort);
         const channel = getChannelName(isShort);
+        const vid = extractVideoId(cur);
+        const canPrev = canPrevControl(isShort);
+        const canNext = canNextControl(isShort);
 
         const now = Date.now();
         const elapsed = (now - lastWall) / 1000;
-        const expectedTime = paused ? lastTime : (lastTime + elapsed);
-        const seeked = video ? Math.abs(currentTime - expectedTime) > 2.5 : false;
+        const expectedTime = paused ? lastTime : (lastTime + elapsed * playbackRate);
+        const seeked = video ? Math.abs(currentTime - expectedTime) > 1.5 : false;
 
-        const key = `${cur}|${title}|${channel}|${paused}|${Math.round(duration)}`;
+        const key = `${cur}|${title}|${channel}|${paused}|${Math.round(duration)}|${playbackRate.toFixed(2)}|${canPrev}|${canNext}`;
         if (forceRpc || key !== lastRpcKey || seeked) {
             lastRpcKey = key;
             lastTime = currentTime;
             lastWall = now;
-            syncMediaSession(cur, title, channel, paused);
+            syncMediaSession(cur, title, channel, paused, currentTime, duration, playbackRate);
             postMsg('rpc|' + JSON.stringify({
                 url: cur,
                 title,
                 channel,
                 paused,
                 current_time: currentTime,
-                duration
+                duration,
+                playback_rate: playbackRate,
+                can_prev: canPrev,
+                can_next: canNext,
+                is_short: isShort,
+                video_id: vid,
+                sent_at_ms: now
             }));
         }
     }
 
+    window.__notchiReport = () => report(true);
     window.addEventListener('DOMContentLoaded', () => report(true));
     window.addEventListener('yt-navigate-finish', () => report(true));
     window.addEventListener('popstate', () => report(true));
@@ -433,6 +582,7 @@ enum UserEvent {
     PlaybackChanged(PlaybackState),
     #[cfg(windows)]
     TaskbarCommand(u32),
+    NotchiCommand(NotchiCommand),
     TopbarCommand(String),
     McpFeedback(bool, String),
 }
@@ -441,50 +591,121 @@ fn app_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("youtube-app").join("webview");
+    let rustube_dir = base.join("rustube").join("webview");
+    let legacy_dir = base.join("youtube-app").join("webview");
+    let dir = if rustube_dir.exists() {
+        rustube_dir
+    } else if legacy_dir.exists() {
+        legacy_dir
+    } else {
+        rustube_dir
+    };
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
 
-/// Generates a crisp 64x64 RGBA YouTube-style play icon without external asset files.
+fn format_window_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("YouTube") {
+        "Rustube".to_string()
+    } else if let Some(prefix) = trimmed.strip_suffix(" - YouTube") {
+        format!("{prefix} - Rustube")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
+    let qx = px.abs() - bx + r;
+    let qy = py.abs() - by + r;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+fn sd_triangle(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    let edge = |x0: f32, y0: f32, x1: f32, y1: f32| -> (f32, f32) {
+        let ex = x1 - x0;
+        let ey = y1 - y0;
+        let wx = px - x0;
+        let wy = py - y0;
+        let t = ((wx * ex + wy * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
+        let dx = wx - ex * t;
+        let dy = wy - ey * t;
+        (dx * dx + dy * dy, ex * wy - ey * wx)
+    };
+    let (d0, c0) = edge(ax, ay, bx, by);
+    let (d1, c1) = edge(bx, by, cx, cy);
+    let (d2, c2) = edge(cx, cy, ax, ay);
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    let s = if area > 0.0 { 1.0 } else { -1.0 };
+    let inside = c0 * s >= 0.0 && c1 * s >= 0.0 && c2 * s >= 0.0;
+    let dist = d0.min(d1).min(d2).sqrt();
+    if inside { -dist } else { dist }
+}
+
+/// Generates a crisp 64x64 RGBA Rustube icon matching `rustube.ico`.
 fn create_app_icon() -> Option<Icon> {
     const SIZE: usize = 64;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    let pixel_size = 2.0 / SIZE as f32;
+    let aa = pixel_size * 0.9;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
 
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
+            let nx = ((x as f32 + 0.5) / SIZE as f32) * 2.0 - 1.0;
+            let ny = ((y as f32 + 0.5) / SIZE as f32) * 2.0 - 1.0;
 
-            let rx = (fx - 32.0).abs() - 17.0;
-            let ry = (fy - 32.0).abs() - 11.0;
-            let dx = rx.max(0.0);
-            let dy = ry.max(0.0);
-            let dist = (dx * dx + dy * dy).sqrt() + rx.max(ry).min(0.0) - 11.0;
+            let d_box = sd_rounded_box(nx, ny, 0.88, 0.76, 0.30);
+            if d_box > aa {
+                continue;
+            }
+            let box_alpha = ((aa - d_box) / (2.0 * aa)).clamp(0.0, 1.0);
+
+            let grad_t = ((nx * 0.45 + ny * 0.55 + 0.85) / 1.7).clamp(0.0, 1.0);
+            let (mut r, mut g, mut b) = if grad_t < 0.5 {
+                let u = grad_t * 2.0;
+                (lerp(255.0, 232.0, u), lerp(62.0, 28.0, u), lerp(38.0, 34.0, u))
+            } else {
+                let u = (grad_t - 0.5) * 2.0;
+                (lerp(232.0, 182.0, u), lerp(28.0, 26.0, u), lerp(34.0, 22.0, u))
+            };
+
+            let top_edge = ((-d_box) / 0.14).clamp(0.0, 1.0);
+            if ny < 0.0 {
+                let hi = (1.0 - top_edge) * ((-ny) / 0.76).clamp(0.0, 1.0) * 0.18;
+                r = lerp(r, 255.0, hi);
+                g = lerp(g, 210.0, hi);
+                b = lerp(b, 190.0, hi);
+            } else {
+                let sh = (1.0 - top_edge) * (ny / 0.76).clamp(0.0, 1.0) * 0.22;
+                r = lerp(r, 40.0, sh);
+                g = lerp(g, 5.0, sh);
+                b = lerp(b, 5.0, sh);
+            }
+
+            let r_tri = 0.055;
+            let d_tri = sd_triangle(nx, ny, -0.21, -0.31, 0.34, 0.0, -0.21, 0.31) - r_tri;
+            let d_tri_sh =
+                sd_triangle(nx, ny - 0.045, -0.21, -0.31, 0.34, 0.0, -0.21, 0.31) - r_tri;
+            if d_tri_sh < 0.14 {
+                let sh_a = ((0.14 - d_tri_sh) / 0.18).clamp(0.0, 1.0) * 0.26;
+                r *= 1.0 - sh_a;
+                g *= 1.0 - sh_a;
+                b *= 1.0 - sh_a;
+            }
+
+            let tri_alpha = ((aa - d_tri) / (2.0 * aa)).clamp(0.0, 1.0);
+            if tri_alpha > 0.0 {
+                r = lerp(r, 255.0, tri_alpha);
+                g = lerp(g, 255.0, tri_alpha);
+                b = lerp(b, 255.0, tri_alpha);
+            }
 
             let idx = (y * SIZE + x) * 4;
-            if dist <= 0.5 {
-                let alpha = ((0.5 - dist).clamp(0.0, 1.0) * 255.0) as u8;
-
-                let in_triangle = fx >= 26.0
-                    && fx <= 43.0
-                    && {
-                        let t = (fx - 26.0) / (43.0 - 26.0);
-                        let half_h = 10.0 * (1.0 - t);
-                        (fy - 32.0).abs() <= half_h
-                    };
-
-                if in_triangle {
-                    rgba[idx] = 255;
-                    rgba[idx + 1] = 255;
-                    rgba[idx + 2] = 255;
-                } else {
-                    rgba[idx] = 255;
-                    rgba[idx + 1] = 0;
-                    rgba[idx + 2] = 0;
-                }
-                rgba[idx + 3] = alpha;
-            }
+            rgba[idx] = r.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = (box_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 
@@ -612,7 +833,7 @@ fn ensure_mp3_downloader_running() -> Result<(), String> {
 fn send_video_via_mcp(format: &str, url: &str) -> Result<String, String> {
     ensure_mp3_downloader_running()?;
 
-    let init_req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"youtube-app","version":"0.1.0"}}}"#;
+    let init_req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"rustube","version":"0.1.0"}}}"#;
     mcp_post(init_req)?;
 
     let _ = mcp_post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
@@ -653,12 +874,16 @@ fn main() -> wry::Result<()> {
     let mcp_proxy = event_loop.create_proxy();
 
     let mut window_builder = WindowBuilder::new()
-        .with_title("YouTube")
+        .with_title("Rustube")
         .with_decorations(false)
         .with_inner_size(LogicalSize::new(1280.0, 820.0));
 
     if let Some(icon) = create_app_icon() {
-        window_builder = window_builder.with_window_icon(Some(icon));
+        window_builder = window_builder.with_window_icon(Some(icon.clone()));
+        #[cfg(windows)]
+        {
+            window_builder = window_builder.with_taskbar_icon(Some(icon));
+        }
     }
 
     let window = window_builder.build(&event_loop).unwrap();
@@ -711,25 +936,37 @@ fn main() -> wry::Result<()> {
 
     let current_url = Rc::new(RefCell::new(String::from("https://www.youtube.com/")));
     let mut discord_rpc = DiscordRpcHandle::start();
-    discord_rpc.update(PlaybackState {
+    #[cfg(windows)]
+    let window_hwnd = window.hwnd() as isize;
+    #[cfg(not(windows))]
+    let window_hwnd = 0isize;
+    let notchi_proxy = event_loop.create_proxy();
+    let mut notchi_bridge = NotchiBridgeHandle::start(window_hwnd, move |cmd| {
+        let _ = notchi_proxy.send_event(UserEvent::NotchiCommand(cmd));
+    });
+    let initial_state = PlaybackState {
         url: "https://www.youtube.com/".to_string(),
         title: "YouTube".to_string(),
         channel: String::new(),
         paused: true,
         current_time: 0.0,
         duration: 0.0,
-    });
+        playback_rate: 1.0,
+        can_prev: false,
+        can_next: false,
+        is_short: false,
+        video_id: None,
+        sent_at_ms: 0,
+    };
+    discord_rpc.update(initial_state.clone());
+    notchi_bridge.update(initial_state);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
             Event::UserEvent(UserEvent::TitleChanged(title)) => {
-                if title.is_empty() {
-                    window.set_title("YouTube");
-                } else {
-                    window.set_title(&title);
-                }
+                window.set_title(&format_window_title(&title));
             }
             Event::UserEvent(UserEvent::UrlChanged(url)) => {
                 let ready = is_video_url(&url);
@@ -744,8 +981,61 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::PlaybackChanged(state)) => {
                 #[cfg(windows)]
                 taskbar_controls.update(is_video_url(&state.url), state.paused);
+                notchi_bridge.update(state.clone());
                 discord_rpc.update(state);
             }
+            Event::UserEvent(UserEvent::NotchiCommand(cmd)) => match cmd {
+                NotchiCommand::Prev => {
+                    let _ = yt_webview.evaluate_script(
+                        r#"(function(){
+                            const up = document.querySelector('#navigation-button-up button');
+                            if (up) { up.click(); return; }
+                            const prev = document.querySelector('.ytp-prev-button');
+                            if (prev && prev.getAttribute('aria-disabled') !== 'true') { prev.click(); return; }
+                            history.back();
+                        })();"#,
+                    );
+                }
+                NotchiCommand::PlayPause => {
+                    let _ = yt_webview.evaluate_script(
+                        r#"(function(){
+                            const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                            if (v) { if (v.paused) v.play(); else v.pause(); return; }
+                            const btn = document.querySelector('.ytp-play-button');
+                            if (btn) btn.click();
+                        })();"#,
+                    );
+                }
+                NotchiCommand::Next => {
+                    let _ = yt_webview.evaluate_script(
+                        r#"(function(){
+                            const down = document.querySelector('#navigation-button-down button');
+                            if (down) { down.click(); return; }
+                            const next = document.querySelector('.ytp-next-button');
+                            if (next) next.click();
+                        })();"#,
+                    );
+                }
+                NotchiCommand::Seek { position_s } => {
+                    if position_s.is_finite() {
+                        let target = position_s.max(0.0);
+                        let js = format!(
+                            r#"(function(){{
+                                const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                                if (!v) return;
+                                const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : {target:.3};
+                                v.currentTime = Math.max(0, Math.min(dur, {target:.3}));
+                                if (window.__notchiReport) window.__notchiReport();
+                            }})();"#,
+                        );
+                        let _ = yt_webview.evaluate_script(&js);
+                    }
+                }
+                NotchiCommand::Focus => {
+                    window.set_minimized(false);
+                    window.set_focus();
+                }
+            },
             #[cfg(windows)]
             Event::UserEvent(UserEvent::TaskbarCommand(id)) => match id {
                 taskbar::BTN_PREV => {
@@ -789,9 +1079,14 @@ fn main() -> wry::Result<()> {
                     window.set_minimized(true);
                 }
                 "win:maximize" => {
-                    window.set_maximized(!window.is_maximized());
+                    let next = !window.is_maximized();
+                    window.set_maximized(next);
+                    let _ = bar_webview.evaluate_script(&format!(
+                        "window.__setMaximized && window.__setMaximized({next});"
+                    ));
                 }
                 "win:close" => {
+                    notchi_bridge.shutdown();
                     discord_rpc.shutdown();
                     *control_flow = ControlFlow::Exit;
                 }
@@ -803,6 +1098,10 @@ fn main() -> wry::Result<()> {
                 }
                 "nav:reload" => {
                     let _ = yt_webview.evaluate_script("location.reload();");
+                }
+                "nav:home" => {
+                    let _ = yt_webview
+                        .evaluate_script("window.location.href = 'https://www.youtube.com/';");
                 }
                 "mcp:mp3" | "mcp:mp4" => {
                     let fmt = if cmd == "mcp:mp4" { "mp4" } else { "mp3" };
@@ -836,11 +1135,16 @@ fn main() -> wry::Result<()> {
                 let (b_rect, y_rect) = compute_bounds(&window);
                 let _ = bar_webview.set_bounds(b_rect);
                 let _ = yt_webview.set_bounds(y_rect);
+                let is_max = window.is_maximized();
+                let _ = bar_webview.evaluate_script(&format!(
+                    "window.__setMaximized && window.__setMaximized({is_max});"
+                ));
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                notchi_bridge.shutdown();
                 discord_rpc.shutdown();
                 *control_flow = ControlFlow::Exit;
             }

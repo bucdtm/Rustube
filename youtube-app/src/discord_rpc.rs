@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 /// Fallback Discord Application (Client) ID (public identifier, not a secret).
 /// Can be overridden via `DISCORD_CLIENT_ID` env var or
-/// `%LOCALAPPDATA%\youtube-app\discord_client_id.txt`.
+/// `%LOCALAPPDATA%\rustube\discord_client_id.txt` (with fallback to `youtube-app`).
 const DEFAULT_DISCORD_CLIENT_ID: &str = "1583125846170931285";
 const GITHUB_REPO_URL: &str = "https://github.com/bucdtm/Rustube";
 const YOUTUBE_ICON_URL: &str =
@@ -21,6 +21,14 @@ const PLAY_ICON_URL: &str =
 const PAUSE_ICON_URL: &str =
     "https://raw.githubusercontent.com/bucdtm/Rustube/main/youtube-app/assets/pause.png";
 
+fn default_playback_rate() -> f64 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PlaybackState {
     pub url: String,
@@ -29,6 +37,18 @@ pub struct PlaybackState {
     pub paused: bool,
     pub current_time: f64,
     pub duration: f64,
+    #[serde(default = "default_playback_rate")]
+    pub playback_rate: f64,
+    #[serde(default = "default_true")]
+    pub can_prev: bool,
+    #[serde(default = "default_true")]
+    pub can_next: bool,
+    #[serde(default)]
+    pub is_short: bool,
+    #[serde(default)]
+    pub video_id: Option<String>,
+    #[serde(default)]
+    pub sent_at_ms: i64,
 }
 
 enum RpcCommand {
@@ -145,11 +165,13 @@ fn load_client_id() -> Option<String> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let cfg_path = base.join("youtube-app").join("discord_client_id.txt");
-    if let Ok(contents) = std::fs::read_to_string(cfg_path) {
-        let trimmed = contents.trim().to_string();
-        if !trimmed.is_empty() {
-            return Some(trimmed);
+    for folder in ["rustube", "youtube-app"] {
+        let cfg_path = base.join(folder).join("discord_client_id.txt");
+        if let Ok(contents) = std::fs::read_to_string(cfg_path) {
+            let trimmed = contents.trim().to_string();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
         }
     }
 
